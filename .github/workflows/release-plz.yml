@@ -37,6 +37,10 @@ jobs:
       group: release-plz
       cancel-in-progress: false
     steps:
+      # First, so it sees every `gh` call below. onevcs's actions/github-usage/test/action.test.mjs
+      # proves the recording at this release; an integration test here would have to spend the
+      # account's token on a real runner.
+      - uses: nickderobertis/onevcs/actions/github-usage@b13c214d742bb7040efa7a6bafe3f01710ea5c82 # v0.76.1
       - uses: actions/checkout@v4
         with:
           # Full history + tags are required to diff against the last release.
