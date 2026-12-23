@@ -73,6 +73,11 @@ function measuredProblems(entry, state) {
   const where = entry.file;
   const missing = MEASURED_KEYS.filter(key => typeof entry[key] !== 'string' || !entry[key]);
   if (missing.length) return [`${where}: a measured entry needs ${missing.join(', ')}`];
+  // Both name things in regular expressions below, so they stay plain identifiers.
+  const identifier = /^[A-Za-z0-9_-]+$/;
+  if (!identifier.test(entry.recipe) || !/^[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/.test(entry.target)) {
+    return [`${where}: recipe must be a justfile recipe name and target a project:target pair`];
+  }
   if (entry.artifact !== `budget-check-results-${entry.job}`) problems.push(`${where}: artifact ${entry.artifact} must be budget-check-results-${entry.job}`);
 
   const [projectName, targetName] = entry.target.split(':');
