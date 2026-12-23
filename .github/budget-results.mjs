@@ -17,18 +17,25 @@ export function loadState(directory = root) {
   const tracked = execFileSync('git', ['ls-files', '-z', '--', '*budgets.yaml'], { cwd: directory, encoding: 'utf8' })
     .split('\0').filter(path => basename(path) === 'budgets.yaml');
   const read = path => readFileSync(join(directory, path), 'utf8');
+  const object = (value, path) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${path} must hold an object`);
+    return value;
+  };
   const projects = {};
   for (const path of execFileSync('git', ['ls-files', '-z', '--', '*project.json'], { cwd: directory, encoding: 'utf8' }).split('\0')) {
     if (basename(path) !== 'project.json') continue;
-    const project = JSON.parse(read(path));
+    const project = object(JSON.parse(read(path)), path);
+    if (typeof project.name !== 'string') throw new Error(`${path} names no project`);
     projects[project.name] = project;
   }
+  const workflows = loadWorkflows(join(directory, '.github/workflows'));
+  for (const [file, workflow] of Object.entries(workflows)) object(workflow, `.github/workflows/${file}`);
   return {
     list: parse(read('.github/budget-results.yaml')),
     budgetsFiles: Object.fromEntries(tracked.map(path => [path, parse(read(path))])),
-    workflows: loadWorkflows(join(directory, '.github/workflows')),
+    workflows,
     projects,
-    nx: JSON.parse(read('nx.json')),
+    nx: object(JSON.parse(read('nx.json')), 'nx.json'),
     justfile: read('justfile'),
   };
 }
@@ -160,8 +167,12 @@ export function budgetResultsProblems(state) {
   for (const file of Object.keys(state.budgetsFiles)) if (!listed.has(file)) problems.push(`budgets file ${file} is missing from .github/budget-results.yaml`);
   for (const entry of entries) {
     const budgets = state.budgetsFiles[entry.file];
-    if (!budgets) { problems.push(`${entry.file} is listed but is no budgets file`); continue; }
-    const ids = (budgets.budgets ?? []).map(b => b.id);
+    if (!budgets || typeof budgets !== 'object') { problems.push(`${entry.file} is listed but is no budgets file`); continue; }
+    if (!Array.isArray(budgets.budgets) || !budgets.budgets.every(b => typeof b?.id === 'string')) {
+      problems.push(`${entry.file} must hold \`budgets:\`, each with a string \`id\``);
+      continue;
+    }
+    const ids = budgets.budgets.map(b => b.id);
     const named = entry.budgets ?? [];
     for (const id of ids) if (!named.includes(id)) problems.push(`${entry.file}: budget ${id} is missing from the list`);
     for (const id of named) if (!ids.includes(id)) problems.push(`${entry.file}: listed budget ${id} is in no budgets file`);

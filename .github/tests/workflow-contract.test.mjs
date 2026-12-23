@@ -379,7 +379,6 @@ test("budget-results: the list, the budgets files and the CI wiring agree", () =
   assert.deepEqual(budgetResultsProblems(loadState()), []);
 });
 
-/** The problems of the repository's state after `plant` changes a copy of it. */
 function planted(plant) {
   const state = structuredClone(loadState());
   plant(state);
@@ -405,15 +404,20 @@ test("budget-results: a planted gap in the list or a measuring job is reported",
     ["upload skipped after failure", (s) => { delete upload(s, "pool-maintenance").if; }, /budget-check-results-pool-maintenance is skipped when `just budgets-host` fails/],
     ["Linux upload skipped after failure", (s) => { upload(s, "test").if = "matrix.os == 'ubuntu-latest'"; }, /budget-check-results-test is skipped when `just check` fails/],
     ["upload misses the report", (s) => { upload(s, "test").with.path = "budget-reports/other.json"; }, /budget-check-results-test does not upload budget-reports\/github-workflows\.json/],
+    ["malformed budgets file", (s) => { s.budgetsFiles[".github/budgets.yaml"].budgets = null; }, /\.github\/budgets\.yaml must hold `budgets:`/],
     ["malformed list", (s) => { s.list = { files: [{ file: ".github/budgets.yaml" }] }; }, /must hold `files:`/],
     ["unmeasured without a reason", (s) => { s.list.files[1] = { file: "pool-maintenance/budgets.yaml", budgets: ["allowlister-pool-maintenance-seconds"], unmeasured: "" }; }, /unmeasured needs its reason/],
   ]) {
     const problems = planted(plant);
     assert.ok(problems.some((p) => expected.test(p)), `${name}: expected ${expected}, got ${JSON.stringify(problems)}`);
   }
-  // A cached target that names its report in outputs, and an unmeasured file with its reason, hold.
+  // A cached target that names its report in outputs holds, and so does an unmeasured file with its reason.
   assert.deepEqual(planted((s) => {
     Object.assign(s.projects["github-workflows"].targets.budgets, { cache: true, outputs: ["{workspaceRoot}/budget-reports/github-workflows.json"] });
+  }), []);
+  assert.deepEqual(planted((s) => {
+    s.budgetsFiles["examples/budgets.yaml"] = { budgets: [{ id: "x" }] };
+    s.list.files.push({ file: "examples/budgets.yaml", budgets: ["x"], unmeasured: "Measured by hand on a quiet host." });
   }), []);
 });
 
