@@ -405,6 +405,8 @@ test("budget-results: a planted gap in the list or a measuring job is reported",
     ["Linux upload skipped after failure", (s) => { upload(s, "test").if = "matrix.os == 'ubuntu-latest'"; }, /budget-check-results-test is skipped when `just check` fails/],
     ["upload misses the report", (s) => { upload(s, "test").with.path = "budget-reports/other.json"; }, /budget-check-results-test does not upload budget-reports\/github-workflows\.json/],
     ["malformed budgets file", (s) => { s.budgetsFiles[".github/budgets.yaml"].budgets = null; }, /\.github\/budgets\.yaml must hold `budgets:`/],
+    ["malformed command", (s) => { s.projects["github-workflows"].targets.budgets.options.command = ["node"]; }, /target budgets needs a boolean cache, string outputs and a string command/],
+    ["malformed step", (s) => { upload(s, "test").with.path = ["budget-reports"]; }, /ci\.yml: job test has a field of the wrong type/],
     ["malformed list", (s) => { s.list = { files: [{ file: ".github/budgets.yaml" }] }; }, /must hold `files:`/],
     ["unmeasured without a reason", (s) => { s.list.files[1] = { file: "pool-maintenance/budgets.yaml", budgets: ["allowlister-pool-maintenance-seconds"], unmeasured: "" }; }, /unmeasured needs its reason/],
   ]) {

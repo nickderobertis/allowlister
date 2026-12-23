@@ -156,8 +156,44 @@ function collectOnly(file, job) {
   return problems;
 }
 
+const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
+const optional = (value, test) => value === undefined || test(value);
+const isString = value => typeof value === 'string';
+const isStrings = value => Array.isArray(value) && value.every(isString);
+
+/** The fields the contract reads, each of the type it reads it as. */
+function shapeProblems(state) {
+  const problems = [];
+  if (!isObject(state.nx) || !optional(state.nx.targetDefaults, isObject)) problems.push('nx.json: targetDefaults must be an object');
+  else for (const [name, defaults] of Object.entries(state.nx.targetDefaults ?? {})) {
+    if (!isObject(defaults) || !optional(defaults.cache, v => typeof v === 'boolean')) problems.push(`nx.json: targetDefaults.${name}.cache must be a boolean`);
+  }
+  for (const [name, project] of Object.entries(state.projects)) {
+    if (!isObject(project) || !optional(project.targets, isObject)) { problems.push(`project ${name}: targets must be an object`); continue; }
+    for (const [id, target] of Object.entries(project.targets ?? {})) {
+      const valid = isObject(target) && optional(target.cache, v => typeof v === 'boolean') && optional(target.outputs, isStrings)
+        && optional(target.options, isObject) && optional(target.options?.command, isString);
+      if (!valid) problems.push(`project ${name}: target ${id} needs a boolean cache, string outputs and a string command`);
+    }
+  }
+  for (const [file, workflow] of Object.entries(state.workflows)) {
+    if (!isObject(workflow) || !isObject(workflow.jobs)) { problems.push(`${file}: jobs must be an object`); continue; }
+    for (const [id, job] of Object.entries(workflow.jobs)) {
+      const valid = isObject(job) && optional(job.needs, v => isString(v) || isStrings(v)) && optional(job.if, isString)
+        && optional(job.permissions, isObject) && optional(job.concurrency, isObject) && optional(job.steps, Array.isArray)
+        && (job.steps ?? []).every(step => isObject(step) && ['uses', 'run', 'if', 'name'].every(key => optional(step[key], isString))
+          && optional(step.with, isObject) && optional(step.with?.name, isString) && optional(step.with?.path, isString));
+      if (!valid) problems.push(`${file}: job ${id} has a field of the wrong type (needs, if, permissions, concurrency or steps)`);
+    }
+  }
+  if (!isString(state.justfile)) problems.push('the justfile must be text');
+  return problems;
+}
+
 /** Every way the list, the budgets files and the CI wiring disagree. */
 export function budgetResultsProblems(state) {
+  const shape = shapeProblems(state);
+  if (shape.length) return shape;
   const problems = [];
   const entries = state.list?.files;
   if (!Array.isArray(entries) || !entries.every(e => typeof e?.file === 'string' && Array.isArray(e.budgets) && e.budgets.every(id => typeof id === 'string'))) {
