@@ -131,10 +131,14 @@ function runArchiveInstaller({ windows = true, unzip = false, systemRoot = true,
   const assets = join(dir, "assets");
   for (const d of [bin, tools, assets, join(dir, "Windows/System32")]) mkdirSync(d, { recursive: true });
   // Every tool on PATH, first occurrence winning as PATH resolves it; unzip only when asked.
+  // Linked names are tracked here: existsSync follows a host's dangling links.
+  const linked = new Set(unzip ? [] : ["unzip"]);
   for (const entry of process.env.PATH.split(":")) {
     if (!existsSync(entry)) continue;
     for (const name of readdirSync(entry)) {
-      if ((unzip || name !== "unzip") && !existsSync(join(tools, name))) symlinkSync(join(entry, name), join(tools, name));
+      if (linked.has(name)) continue;
+      linked.add(name);
+      symlinkSync(join(entry, name), join(tools, name));
     }
   }
   const target = windows ? "x86_64-pc-windows-msvc" : "x86_64-unknown-linux-musl";
