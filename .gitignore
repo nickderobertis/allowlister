@@ -25,3 +25,5 @@
 # Nx: the locked `npm ci` install and its local cache / workspace data
 /node_modules/
 /.nx/
+# Budget reports CI saves for the budget-results job (.github/budget-results.yaml)
+/budget-reports/

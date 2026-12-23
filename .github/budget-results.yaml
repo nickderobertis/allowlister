@@ -1,0 +1,27 @@
+# Every budgets file in this repository, and how CI saves its results for the
+# `budget-results` job. A measured file names the `just` recipe a CI job runs,
+# the Nx target that recipe reaches, the report that target saves with
+# --save-results, and the job and artifact that upload it. A file this CI does not
+# measure gives `unmeasured` with its reason instead.
+# `.github/tests/workflow-contract.test.mjs` compares this list with the budgets
+# files, workflows, justfile and Nx targets.
+files:
+  - file: .github/budgets.yaml
+    budgets: [allowlister-macos-jobs-per-run, allowlister-macos-runs-per-change]
+    # `just check` runs it in each `test` cell when github-workflows is in the
+    # tier. The Linux cell alone uploads it: one system keeps the history.
+    recipe: check
+    target: github-workflows:budgets
+    report: budget-reports/github-workflows.json
+    workflow: ci.yml
+    job: test
+    artifact: budget-check-results-test
+  - file: pool-maintenance/budgets.yaml
+    budgets: [allowlister-pool-maintenance-seconds]
+    # Release pull requests only: the job runs when the gate tier is `all`.
+    recipe: budgets-host
+    target: pool-maintenance:budgets-host
+    report: budget-reports/pool-maintenance.json
+    workflow: ci.yml
+    job: pool-maintenance
+    artifact: budget-check-results-pool-maintenance

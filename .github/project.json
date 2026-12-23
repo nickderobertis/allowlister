@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/nx/schemas/project-schema.json",
   "name": "github-workflows",
-  "//": "Repository-local workflow routing, required contexts and Mac scheduling contracts. Test records uncached source-digested telemetry; budgets consumes that output.",
+  "//": "Repository-local workflow routing, required contexts, budget-results wiring and Mac scheduling contracts. Test records uncached source-digested telemetry; budgets consumes that output.",
   "projectType": "library",
   "tags": [
     "type:tooling",
@@ -18,7 +18,9 @@
       "{workspaceRoot}/scripts/dist.sh",
       "{workspaceRoot}/scripts/verify-release.sh",
       "{workspaceRoot}/scripts/install.sh",
-      "{workspaceRoot}/rust-toolchain.toml"
+      "{workspaceRoot}/rust-toolchain.toml",
+      "{workspaceRoot}/**/budgets.yaml",
+      "{workspaceRoot}/pool-maintenance/project.json"
     ]
   },
   "targets": {
@@ -51,7 +53,7 @@
         "{projectRoot}/**/*"
       ],
       "options": {
-        "command": "node .github/tooling-run.mjs budgets"
+        "command": "node .github/tooling-run.mjs budgets --save-results budget-reports/github-workflows.json"
       }
     }
   }
