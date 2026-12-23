@@ -141,16 +141,19 @@ extract() {
     _archive="$1"
     _dest="$2"
     case "$_archive" in
-        *.tar.gz) tar -xzf "$_archive" -C "$_dest" ;;
+        *.tar.gz) tar -xzf "$_archive" -C "$_dest" \
+            || err "could not extract $_archive; check free disk space and rerun the installer" ;;
         *.zip)
             # Windows runners and Git Bash may lack unzip. Windows' own tar.exe is
             # bsdtar, which reads zip; Git Bash's `tar` is GNU tar, which does not.
             if have unzip; then
-                unzip -q "$_archive" -d "$_dest"
+                unzip -q "$_archive" -d "$_dest" \
+                    || err "could not extract $_archive; check free disk space and rerun the installer"
             elif [ -n "${SYSTEMROOT:-}" ] && have cygpath && [ -x "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" ]; then
-                "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$_archive")" -C "$(cygpath -w "$_dest")"
+                "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$_archive")" -C "$(cygpath -w "$_dest")" \
+                    || err "could not extract $_archive with Windows' tar.exe; install unzip and rerun the installer"
             else
-                err "need 'unzip' (or Windows' tar.exe) to extract $_archive"
+                err "need 'unzip' or Windows' tar.exe to extract $_archive; install unzip and rerun the installer"
             fi ;;
         *) err "unknown archive type: $_archive" ;;
     esac
