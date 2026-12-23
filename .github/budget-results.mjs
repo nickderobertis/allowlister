@@ -183,9 +183,11 @@ function shapeProblems(state) {
   }
   for (const [file, workflow] of Object.entries(state.workflows)) {
     if (!isObject(workflow) || !isObject(workflow.jobs)) { problems.push(`${file}: jobs must be an object`); continue; }
+    const concurrency = value => optional(value, v => isString(v) || (isObject(v) && optional(v.group, isString)));
+    if (!concurrency(workflow.concurrency)) problems.push(`${file}: concurrency group must be a string`);
     for (const [id, job] of Object.entries(workflow.jobs)) {
       const valid = isObject(job) && optional(job.needs, v => isString(v) || isStrings(v)) && optional(job.if, isString)
-        && optional(job.permissions, isObject) && optional(job.concurrency, isObject) && optional(job.steps, Array.isArray)
+        && optional(job.permissions, isObject) && concurrency(job.concurrency) && optional(job.steps, Array.isArray)
         && (job.steps ?? []).every(step => isObject(step) && ['uses', 'run', 'if', 'name'].every(key => optional(step[key], isString))
           && optional(step.with, isObject) && optional(step.with?.name, isString) && optional(step.with?.path, isString));
       if (!valid) problems.push(`${file}: job ${id} has a field of the wrong type (needs, if, permissions, concurrency or steps)`);
