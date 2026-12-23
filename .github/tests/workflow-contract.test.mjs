@@ -376,7 +376,10 @@ test("pages.yml stages only the published schema files, never schema/'s project 
 });
 
 test("budget-results: the list, the budgets files and the CI wiring agree", () => {
-  assert.deepEqual(budgetResultsProblems(loadState()), []);
+  const state = loadState();
+  assert.deepEqual(budgetResultsProblems(state), []);
+  // A budgets file added anywhere marks this project affected, so the affected tier reconciles it.
+  assert.ok(state.projects["github-workflows"].targets.test.inputs.includes("{workspaceRoot}/**/budgets.yaml"));
 });
 
 function planted(plant) {
