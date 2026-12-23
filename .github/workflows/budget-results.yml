@@ -23,6 +23,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      # llmlint: ignore[least_privilege_grants] The budget-results contract holds this job to the same three permissions as ci.yml's, as the action's collect-only example grants them on both events; .github/budget-results.mjs checks them exactly.
       pull-requests: write
     concurrency:
       group: budget-report-${{ github.sha }}
