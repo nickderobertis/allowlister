@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { copyFileSync, mkdtempSync, readdirSync, rmSync, mkdirSync, writeFileSync, readFileSync, chmodSync, existsSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readdirSync, rmSync, mkdirSync, writeFileSync, readFileSync, chmodSync, existsSync, symlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -11,7 +11,7 @@ test('invalid tooling commands fail before reading an install lock or provisioni
   try {
     const entry = join(directory, 'tooling-run.mjs');
     copyFileSync(join(root, '.github/tooling-run.mjs'), entry);
-    for (const args of [[], ['unsupported'], ['lint', 'surplus']]) {
+    for (const args of [[], ['unsupported'], ['lint', 'surplus'], ['budgets', '--save-results'], ['test', '--save-results', 'report.json']]) {
       const out = spawnSync(process.execPath, [entry, ...args], { encoding: 'utf8' });
       assert.notEqual(out.status, 0);
       assert.match(out.stderr, /usage: tooling-run.mjs test\|lint\|budgets/);
@@ -58,5 +58,28 @@ mkdirSync(directory,{recursive:true});writeFileSync(join(directory,'index.js'),'
     rmSync(join(tooling,'node_modules/@actions/expressions/dist/index.js'));
     const repaired=run();assert.equal(repaired.status,0,repaired.stderr);assert.equal(calls().length,4);
     assert.equal(existsSync(join(tooling,'node_modules/@actions/expressions/dist/index.js')),true);
+  } finally {rmSync(directory,{recursive:true,force:true});}
+});
+
+test('budgets --save-results saves the real check report whether the budget is within or over', () => {
+  const directory=mkdtempSync(join(process.env.ONEPIPELINE_NODE_SCRATCH_DIR ?? tmpdir(),'tooling-save-'));
+  const tooling=join(directory,'.github');
+  try {
+    mkdirSync(tooling);
+    for(const file of ['tooling-run.mjs','package.json','package-lock.json']) copyFileSync(join(root,'.github',file),join(tooling,file));
+    // The provisioned locked install, shared rather than reinstalled: the SDK and its binary run for real.
+    symlinkSync(join(root,'.github/node_modules'),join(tooling,'node_modules'),'junction');
+    const check=threshold=>{
+      writeFileSync(join(tooling,'budgets.yaml'),`schema_version: 1\nbudgets:\n  - id: fixture-elapsed\n    description: A fixture command's wall clock.\n    measure: elapsed\n    command: [node, -e, ""]\n    unit: seconds\n    direction: max\n    threshold: ${threshold}\n`);
+      const out=spawnSync(process.execPath,[join(tooling,'tooling-run.mjs'),'budgets','--save-results','budget-reports/fixture.json'],{encoding:'utf8'});
+      return {status:out.status,stderr:out.stderr,report:JSON.parse(readFileSync(join(directory,'budget-reports/fixture.json'),'utf8'))};
+    };
+    const within=check(600);
+    assert.equal(within.status,0,within.stderr);
+    assert.deepEqual(within.report.results.map(r=>[r.id,r.verdict]),[['fixture-elapsed','within']]);
+    rmSync(join(directory,'budget-reports'),{recursive:true});
+    const over=check(0);
+    assert.equal(over.status,1);
+    assert.deepEqual(over.report.results.map(r=>[r.id,r.verdict]),[['fixture-elapsed','over']]);
   } finally {rmSync(directory,{recursive:true,force:true});}
 });

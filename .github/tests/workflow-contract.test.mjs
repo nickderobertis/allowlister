@@ -12,6 +12,10 @@
 //     pull-request jobs together run `supply-chain` once while a local `just
 //     check` still runs it, and release.yml's one gate recipe covers every target
 //     its former clippy / unit / e2e steps ran;
+//   * .github/budget-results.yaml names every budgets file and budget, each with
+//     the target that saves its report, the job that uploads it whatever the check
+//     said, or why CI does not measure it; budget-results collects those uploads
+//     on every pull request and push to main, and no required context waits for it;
 //   * every pinned Node setup reads the .tool-versions `nodejs` pin through the
 //     workflow's own step, run here, never through setup-node's version-file parser.
 import assert from "node:assert/strict";
@@ -22,6 +26,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+import { budgetResultsProblems, COLLECTOR, loadState } from "../budget-results.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const workflowsDir = join(repo, ".github/workflows");
@@ -39,6 +44,12 @@ const CONTRACT = ["test (ubuntu-latest)", "test (macos-latest)", "test (windows-
 // test jobs leave `supply-chain` to `deps & security`, its single run.
 const GATES = { test: 'check "$TIER" supply-chain', coverage: 'test-cov "$TIER"', deps: 'supply-chain "$TIER"' };
 const RECIPES = Object.fromEntries(Object.entries(GATES).map(([id, gate]) => [id, gate.split(" ")[0]]));
+
+const budgetList = parse(readFileSync(join(repo, ".github/budget-results.yaml"), "utf8"));
+/** Whether `step` is the upload .github/budget-results.yaml names for ci.yml job `id`. */
+const isBudgetUpload = (id, step) =>
+  step.uses?.startsWith("actions/upload-artifact@") &&
+  budgetList.files.some((f) => f.workflow === "ci.yml" && f.job === id && f.artifact === step.with?.name);
 
 /** The status-check contexts a job reports: its name (or id), expanded over a literal `matrix.os`. */
 function contexts(id, job) {
@@ -85,6 +96,8 @@ test("no condition, dependency or skippable step can leave a contract job unrepo
     }
     if (job.strategy) assert.equal(job.strategy["fail-fast"], false, `job ${id}'s matrix must not cancel siblings`);
     for (const step of job.steps) {
+      // The budget-results upload follows the gate and can only add a failure.
+      if (isBudgetUpload(id, step)) continue;
       assert.equal(step.if, undefined, `job ${id} step ${step.name ?? step.uses} must not be conditional`);
       assert.equal(step["continue-on-error"], undefined, `job ${id} step ${step.name ?? step.uses} must not soft-fail`);
     }
@@ -99,8 +112,8 @@ test("each contract job derives the tier explicitly and runs its recipe at it", 
     assert.equal(checkout?.with?.["fetch-depth"], 0, `job ${id} needs full history for the merge base`);
     const router = steps.find((s) => s.id === "tier");
     assert.equal(router?.run, "node .github/scripts/gate-tier.mjs", `job ${id} must route through gate-tier.mjs`);
-    const gate = steps.at(-1);
-    assert.equal(gate.run, `just ${command}`, `job ${id}'s last step must be the gate`);
+    const gate = steps.filter((s) => !isBudgetUpload(id, s)).at(-1);
+    assert.equal(gate.run, `just ${command}`, `job ${id}'s last step before its budget upload must be the gate`);
     assert.deepEqual(gate.env, { TIER: "${{ steps.tier.outputs.tier }}", NX_BASE: "${{ steps.tier.outputs.base }}" });
     assert.ok(steps.indexOf(router) < steps.indexOf(gate));
   }
@@ -145,7 +158,7 @@ function runStep(step, env, justExit) {
 test("the gate step hands each routed tier and base to its recipe, and a failing sweep fails the job", { skip: process.platform === "win32" && "bash stub" }, () => {
   const jobs = workflows["ci.yml"].jobs;
   for (const [id, command] of Object.entries(GATES)) {
-    const gate = jobs[id].steps.at(-1);
+    const gate = jobs[id].steps.filter((s) => !isBudgetUpload(id, s)).at(-1);
     const at = (tier) => command.replace('"$TIER"', tier);
     // Release PR: the router writes tier=all, base empty.
     const sweep = runStep(gate, { TIER: "all", NX_BASE: "" }, 0);
@@ -256,7 +269,7 @@ test("the pull-request jobs run supply-chain once, and a local `just check` stil
     for (const id of Object.keys(GATES)) {
       const job = jobs[id];
       const cells = job.strategy?.matrix?.os?.length ?? 1;
-      const { status, stderr, nx } = run(job.steps.at(-1).run, { TIER: tier, NX_BASE: "0123abc" });
+      const { status, stderr, nx } = run(job.steps.filter((s) => !isBudgetUpload(id, s)).at(-1).run, { TIER: tier, NX_BASE: "0123abc" });
       assert.equal(status, 0, stderr);
       for (const call of nx) {
         assert.equal(call.mode, mode, `${id} runs the ${tier} tier`);
@@ -360,4 +373,87 @@ test("pages.yml stages only the published schema files, never schema/'s project 
   assert.equal(out.status, 0, out.stderr);
   assert.deepEqual(out.stdout.trim().split("\n").sort(), [".nojekyll", "allowlister.schema.json", "index.html"]);
   assert.ok(readdirSync(join(repo, "schema")).includes("project.json"), "the fixture must contain a file that is not published");
+});
+
+test("budget-results: the list, the budgets files and the CI wiring agree", () => {
+  const state = loadState();
+  assert.deepEqual(budgetResultsProblems(state), []);
+  // A budgets file added anywhere marks this project affected, so the affected tier reconciles it.
+  assert.ok(state.projects["github-workflows"].targets.test.inputs.includes("{workspaceRoot}/**/budgets.yaml"));
+});
+
+function planted(plant) {
+  const state = structuredClone(loadState());
+  plant(state);
+  return budgetResultsProblems(state);
+}
+const job = (state, file, id) => state.workflows[file].jobs[id];
+const upload = (state, id) => job(state, "ci.yml", id).steps.find((s) => s.uses?.startsWith("actions/upload-artifact@"));
+
+test("budget-results: a planted gap in the list or a measuring job is reported", () => {
+  for (const [name, plant, expected] of [
+    ["unlisted budgets file", (s) => { s.budgetsFiles["examples/budgets.yaml"] = { budgets: [{ id: "x" }] }; }, /budgets file examples\/budgets\.yaml is missing/],
+    ["unlisted budget", (s) => { s.budgetsFiles[".github/budgets.yaml"].budgets.push({ id: "allowlister-new" }); }, /budget allowlister-new is missing from the list/],
+    ["listed budget nowhere", (s) => { s.list.files[0].budgets.push("gone"); }, /listed budget gone is in no budgets file/],
+    ["command saves no report", (s) => {
+      const target = s.projects["pool-maintenance"].targets["budgets-host"];
+      target.options.command = target.options.command.replace(/ --save-results \S+/, "");
+    }, /pool-maintenance:budgets-host does not save its report/],
+    ["tooling saves no report", (s) => { s.projects["github-workflows"].targets.budgets.options.command = "node .github/tooling-run.mjs budgets"; }, /github-workflows:budgets does not save its report/],
+    ["cached target without the report in outputs", (s) => { s.projects["github-workflows"].targets.budgets.cache = true; }, /github-workflows:budgets is cached but its outputs do not name/],
+    ["cached by default without outputs", (s) => { s.nx.targetDefaults["budgets-host"].cache = true; }, /pool-maintenance:budgets-host is cached but/],
+    ["recipe no longer runs the target", (s) => { s.justfile = s.justfile.replace("nx run pool-maintenance:budgets-host", "nx run pool-maintenance:lint"); }, /just budgets-host does not run pool-maintenance:budgets-host/],
+    ["upload missing", (s) => { const j = job(s, "ci.yml", "pool-maintenance"); j.steps = j.steps.filter((x) => !x.uses?.startsWith("actions/upload-artifact@")); }, /pool-maintenance does not upload budget-check-results-pool-maintenance/],
+    ["upload skipped after failure", (s) => { delete upload(s, "pool-maintenance").if; }, /budget-check-results-pool-maintenance is skipped when `just budgets-host` fails/],
+    ["Linux upload skipped after failure", (s) => { upload(s, "test").if = "matrix.os == 'ubuntu-latest'"; }, /budget-check-results-test is skipped when `just check` fails/],
+    ["upload misses the report", (s) => { upload(s, "test").with.path = "budget-reports/other.json"; }, /budget-check-results-test does not upload budget-reports\/github-workflows\.json/],
+    ["malformed budgets file", (s) => { s.budgetsFiles[".github/budgets.yaml"].budgets = null; }, /\.github\/budgets\.yaml must hold `budgets:`/],
+    ["malformed command", (s) => { s.projects["github-workflows"].targets.budgets.options.command = ["node"]; }, /target budgets needs a boolean cache, string outputs and a string command/],
+    ["malformed step", (s) => { upload(s, "test").with.path = ["budget-reports"]; }, /ci\.yml: job test has a field of the wrong type/],
+    ["group that is no string", (s) => { s.workflows["budget-results.yml"].concurrency.group = { sha: "${{ github.sha }}" }; }, /budget-results\.yml: concurrency group must be a string/],
+    ["recipe that is no identifier", (s) => { s.list.files[1].recipe = "budgets-host|check"; }, /recipe must be a justfile recipe name/],
+    ["malformed list", (s) => { s.list = { files: [{ file: ".github/budgets.yaml" }] }; }, /must hold `files:`/],
+    ["unmeasured without a reason", (s) => { s.list.files[1] = { file: "pool-maintenance/budgets.yaml", budgets: ["allowlister-pool-maintenance-seconds"], unmeasured: "" }; }, /unmeasured needs its reason/],
+  ]) {
+    const problems = planted(plant);
+    assert.ok(problems.some((p) => expected.test(p)), `${name}: expected ${expected}, got ${JSON.stringify(problems)}`);
+  }
+  // A cached target that names its report in outputs holds, and so does an unmeasured file with its reason.
+  assert.deepEqual(planted((s) => {
+    Object.assign(s.projects["github-workflows"].targets.budgets, { cache: true, outputs: ["{workspaceRoot}/budget-reports/github-workflows.json"] });
+  }), []);
+  assert.deepEqual(planted((s) => {
+    s.budgetsFiles["examples/budgets.yaml"] = { budgets: [{ id: "x" }] };
+    s.list.files.push({ file: "examples/budgets.yaml", budgets: ["x"], unmeasured: "Measured by hand on a quiet host." });
+  }), []);
+});
+
+test("budget-results: a planted collector that waits, writes, measures or shares a push's group is reported", () => {
+  for (const [name, plant, expected] of [
+    ["only after success", (s) => { job(s, "ci.yml", COLLECTOR).if = "github.event_name == 'pull_request'"; }, /does not run on a pull request when its needs ended failure/],
+    ["not after pool-maintenance", (s) => { job(s, "ci.yml", COLLECTOR).needs = ["test"]; }, /does not wait for pool-maintenance/],
+    ["on push in ci.yml", (s) => { job(s, "ci.yml", COLLECTOR).if = "always()"; }, /runs on push in ci\.yml/],
+    ["an upload it does not read", (s) => { collect(job(s, "ci.yml", COLLECTOR)).with["saved-results-artifacts"] = "budget-check-results-test"; }, /does not read budget-check-results-pool-maintenance/],
+    ["extra permission", (s) => { job(s, "ci.yml", COLLECTOR).permissions.contents = "write"; }, /ci\.yml: budget-results permissions must be exactly/],
+    ["measures itself", (s) => { collect(job(s, "budget-results.yml", COLLECTOR)).with["collect-only"] = false; }, /budget-results\.yml: budget-results is not collect-only/],
+    ["runs a command", (s) => { job(s, "ci.yml", COLLECTOR).steps.push({ run: "just budgets-host" }); }, /ci\.yml: budget-results runs a command of its own/],
+    ["pushes share a workflow group", (s) => { s.workflows["budget-results.yml"].concurrency.group = "budget-results-${{ github.ref }}"; }, /two pushes share one workflow concurrency group/],
+    ["pushes share a job group", (s) => { job(s, "budget-results.yml", COLLECTOR).concurrency.group = "budget-report"; }, /two pushes share one job concurrency group/],
+    ["a later push cancels", (s) => { s.workflows["budget-results.yml"].concurrency["cancel-in-progress"] = true; }, /workflow concurrency group must not cancel in progress/],
+    ["waits on another job", (s) => { job(s, "budget-results.yml", COLLECTOR).needs = ["test"]; }, /needing no other job/],
+    ["no push workflow", (s) => { delete s.workflows["budget-results.yml"]; }, /exactly one workflow must run budget-results on push to main \(found 0\)/],
+  ]) {
+    const problems = planted(plant);
+    assert.ok(problems.some((p) => expected.test(p)), `${name}: expected ${expected}, got ${JSON.stringify(problems)}`);
+  }
+});
+const collect = (j) => j.steps.find((s) => s.uses?.startsWith("nickderobertis/onebudgetspec-github-action@"));
+
+test("budget-results: no required context is reported by it or waits for it", () => {
+  for (const [file, wf] of Object.entries(workflows)) {
+    for (const [id, j] of Object.entries(wf.jobs ?? {})) {
+      assert.ok(![j.needs ?? []].flat().includes(COLLECTOR), `${file}:${id} must not wait for ${COLLECTOR}`);
+      if (id === COLLECTOR) for (const ctx of contexts(id, j)) assert.ok(!CONTRACT.includes(ctx), `${file}:${id} reports required ${ctx}`);
+    }
+  }
 });

@@ -5,8 +5,11 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-const command=process.argv[2];
-if(process.argv.length!==3 || !['test','lint','budgets'].includes(command)) throw new Error('usage: tooling-run.mjs test|lint|budgets');
+const usage='usage: tooling-run.mjs test|lint|budgets [--save-results FILE]';
+const [command,...options]=process.argv.slice(2);
+// budgets alone takes --save-results: the report CI uploads for the budget-results job, whatever the verdict.
+const saveResults=command==='budgets' && options.length===2 && options[0]==='--save-results' && options[1] ? options[1] : undefined;
+if(!['test','lint','budgets'].includes(command) || (options.length && !saveResults)) throw new Error(usage);
 const directory=fileURLToPath(new URL('.',import.meta.url));
 const root=fileURLToPath(new URL('../',import.meta.url));
 const digest=createHash('sha256').update(readFileSync(directory+'package-lock.json')).digest('hex');
@@ -24,7 +27,7 @@ else if(command==='lint') {
   const out=spawnSync('bash',['scripts/check-e2e-matrix.sh'],{cwd:root,stdio:'inherit'});status ||= out.status ?? 1;
 } else if(command==='budgets') {
   const {check}=await import('@onebudgetspec/sdk');
-  const result=await check({paths:['.github/budgets.yaml'],cwd:root});
+  const result=await check({paths:['.github/budgets.yaml'],cwd:root,saveResults});
   for(const row of result.results) {console.log(`${row.id}: ${row.verdict} (${row.actual} ${row.unit})`);if(row.verdict!=='within') {console.error(row.error ?? row.detail);status=1;}}
-} else throw new Error('usage: tooling-run.mjs test|lint|budgets');
+} else throw new Error(usage);
 process.exit(status);
