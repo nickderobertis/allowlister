@@ -117,34 +117,39 @@ test("the installer still requests the Apple Silicon macOS archive", { skip }, (
 });
 
 /**
- * Run the real installer as Windows Git Bash with no `unzip` on PATH. `uname`, `curl`,
- * `cygpath` and System32's `tar.exe` are stand-ins for the Windows host; `tar.exe`
- * extracts with Python's zipfile and records its arguments. With `systemRoot` false
- * no Windows tar.exe exists.
+ * Run the real installer on a Linux or Windows Git Bash host whose release asset is a
+ * real archive, or `corrupt` bytes under a matching checksum. `uname`, `curl`,
+ * `cygpath` and System32's `tar.exe` are stand-ins for the host; `tar.exe` extracts with
+ * Python's zipfile and records its arguments. `unzip: false` hides unzip from PATH,
+ * and `systemRoot: false` leaves no Windows tar.exe.
  */
-function runWindowsInstaller({ systemRoot }) {
-  const dir = mkdtempSync(join(tmpdir(), "install-zip-"));
+function runArchiveInstaller({ windows = true, unzip = false, systemRoot = true, corrupt = false }) {
+  const dir = mkdtempSync(join(tmpdir(), "install-archive-"));
   scratch.push(dir);
   const bin = join(dir, "bin");
   const tools = join(dir, "tools");
   const assets = join(dir, "assets");
   for (const d of [bin, tools, assets, join(dir, "Windows/System32")]) mkdirSync(d, { recursive: true });
-  // Every tool on PATH but unzip, first occurrence winning, as PATH would resolve it.
+  // Every tool on PATH, first occurrence winning as PATH resolves it; unzip only when asked.
   for (const entry of process.env.PATH.split(":")) {
     if (!existsSync(entry)) continue;
     for (const name of readdirSync(entry)) {
-      if (name !== "unzip" && !existsSync(join(tools, name))) symlinkSync(join(entry, name), join(tools, name));
+      if ((unzip || name !== "unzip") && !existsSync(join(tools, name))) symlinkSync(join(entry, name), join(tools, name));
     }
   }
-  const archive = "allowlister-v0.1.0-x86_64-pc-windows-msvc.zip";
-  writeFileSync(join(dir, "allowlister.exe"), "windows payload\n");
-  const zipped = spawnSync("python3", ["-m", "zipfile", "-c", join(assets, archive), "allowlister.exe"], { cwd: dir, encoding: "utf8" });
-  assert.equal(zipped.status, 0, zipped.stderr);
+  const target = windows ? "x86_64-pc-windows-msvc" : "x86_64-unknown-linux-musl";
+  const archive = `allowlister-v0.1.0-${target}.${windows ? "zip" : "tar.gz"}`;
+  if (corrupt) writeFileSync(join(assets, archive), "not an archive\n");
+  else {
+    writeFileSync(join(dir, "allowlister.exe"), "windows payload\n");
+    const zipped = spawnSync("python3", ["-m", "zipfile", "-c", join(assets, archive), "allowlister.exe"], { cwd: dir, encoding: "utf8" });
+    assert.equal(zipped.status, 0, zipped.stderr);
+  }
   const sum = createHash("sha256").update(readFileSync(join(assets, archive))).digest("hex");
-  writeFileSync(join(assets, "allowlister-v0.1.0-x86_64-pc-windows-msvc.sha256"), `${sum}  ${archive}\n`);
+  writeFileSync(join(assets, `allowlister-v0.1.0-${target}.sha256`), `${sum}  ${archive}\n`);
   const calls = join(dir, "tar-calls.log");
   const stand = {
-    uname: `#!/bin/sh\nif [ "$1" = -s ]; then echo MINGW64_NT-10.0-20348; else echo x86_64; fi\n`,
+    uname: `#!/bin/sh\nif [ "$1" = -s ]; then echo ${windows ? "MINGW64_NT-10.0-20348" : "Linux"}; else echo x86_64; fi\n`,
     curl: `#!/bin/sh\n# curl -fsSL -o FILE URL\ncp "${assets}/\${4##*/}" "$3"\n`,
     cygpath: `#!/bin/sh\nprintf '%s\\n' "$2"\n`,
   };
@@ -157,22 +162,38 @@ function runWindowsInstaller({ systemRoot }) {
   chmodSync(tarExe, 0o755);
   const env = { ...process.env, PATH: `${bin}:${tools}`, SYSTEMROOT: systemRoot ? join(dir, "Windows") : "" };
   const out = spawnSync("sh", [join(repo, "scripts/install.sh"), "--version", "v0.1.0", "--to", join(dir, "install")], { encoding: "utf8", env });
-  return { ...out, dir, calls: existsSync(calls) ? readFileSync(calls, "utf8") : "" };
+  const installed = existsSync(join(dir, "install", windows ? "allowlister.exe" : "allowlister"));
+  return { ...out, dir, installed, calls: existsSync(calls) ? readFileSync(calls, "utf8") : "" };
 }
 
 test("without unzip, the installer extracts the Windows zip with Windows' tar.exe", { skip }, () => {
-  const out = runWindowsInstaller({ systemRoot: true });
+  const out = runArchiveInstaller({});
   assert.equal(out.status, 0, out.stderr);
   assert.match(out.calls, /^-xf \S+allowlister-v0\.1\.0-x86_64-pc-windows-msvc\.zip -C \S+unpack$/m);
   assert.equal(readFileSync(join(out.dir, "install/allowlister.exe"), "utf8"), "windows payload\n");
 });
 
 test("with neither unzip nor Windows' tar.exe, the installer names both and how to recover", { skip }, () => {
-  const out = runWindowsInstaller({ systemRoot: false });
+  const out = runArchiveInstaller({ systemRoot: false });
   assert.notEqual(out.status, 0);
   assert.match(out.stderr, /need 'unzip' or Windows' tar\.exe to extract \S+\.zip; install unzip and rerun the installer/);
   assert.equal(out.calls, "");
-  assert.equal(existsSync(join(out.dir, "install/allowlister.exe")), false);
+  assert.equal(out.installed, false);
+});
+
+test("an archive that fails to extract names its recovery and installs nothing, with each extractor", { skip }, () => {
+  const hostUnzip = spawnSync("sh", ["-c", "command -v unzip"]).status === 0;
+  for (const [name, options, expected] of [
+    ["GNU tar", { windows: false }, /could not extract \S+\.tar\.gz; check free disk space and rerun the installer/],
+    ["Windows' tar.exe", {}, /could not extract \S+\.zip with Windows' tar\.exe; install unzip and rerun the installer/],
+    // The real unzip is the extractor here, so the case needs it on the host.
+    ...(hostUnzip ? [["unzip", { unzip: true }, /could not extract \S+\.zip; check free disk space and rerun the installer/]] : []),
+  ]) {
+    const out = runArchiveInstaller({ ...options, corrupt: true });
+    assert.notEqual(out.status, 0, name);
+    assert.match(out.stderr, expected, name);
+    assert.equal(out.installed, false, name);
+  }
 });
 
 /** A copy of the setup scripts plus a bin dir of stand-ins for every required tool except `missing`. */
